@@ -410,7 +410,11 @@ tbody td{padding:5px 8px;font-size:8.5pt;border-bottom:1px solid #E8ECF4}
 
 <script id="data-transfer">
 (function(){
-var KEYS=["zhk-apartments","zhk-common-meter-defs","zhk-common-meters","zhk-employees","zhk-expenses","zhk-global-tariffs","zhk-meters","zhk-payments","zhk-salary","zhk-requests"];
+// Every data key stored on the server (keep in sync with SYNC_KEYS in sync.js
+// and allKeys in app/api/data/route.js)
+var KEYS=["zhk-apartments","zhk-common-meter-defs","zhk-common-meters","zhk-employees","zhk-expenses","zhk-global-tariffs","zhk-meters","zhk-payments","zhk-salary","zhk-requests","zhk-kaspi-phone","zhk-utility-bills","zhk-gas-off-months","zhk-odn-periods"];
+function readLocal(k){var v=localStorage.getItem(k);if(v===null)return undefined;try{return JSON.parse(v)}catch(e){return v}}
+function writeLocal(k,v){localStorage.setItem(k,typeof v==='string'?v:JSON.stringify(v))}
 
 function initTransfer(){
   if(document.getElementById('data-transfer-btns'))return;
@@ -426,15 +430,27 @@ function initTransfer(){
   var expBtn=document.createElement('button');
   expBtn.textContent='Экспорт';
   expBtn.style.cssText=btnStyle+'background:#1e40af;color:white;';
+  expBtn.title='Полная копия всех данных с сервера (JSON)';
   expBtn.onclick=function(){
-    var data={};
-    KEYS.forEach(function(k){var v=localStorage.getItem(k);if(v)data[k]=JSON.parse(v)});
-    var blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
-    var a=document.createElement('a');
-    a.href=URL.createObjectURL(blob);
-    a.download='aksu_backup_'+new Date().toISOString().slice(0,10)+'.json';
-    a.click();
-    URL.revokeObjectURL(a.href);
+    function save(data,src){
+      var blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+      var a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);
+      a.download='aksu_backup_'+new Date().toISOString().slice(0,10)+'.json';
+      a.click();
+      setTimeout(function(){URL.revokeObjectURL(a.href)},1000);
+      if(src==='local')alert('Сервер не ответил — сохранена копия из этого браузера.');
+    }
+    // Take the copy from the server: it is the shared, authoritative data
+    fetch('/api/data',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(srv){
+      var data={};
+      KEYS.forEach(function(k){if(srv[k]!==undefined&&srv[k]!==null)data[k]=srv[k]});
+      save(data,'server');
+    }).catch(function(){
+      var data={};
+      KEYS.forEach(function(k){var v=readLocal(k);if(v!==undefined)data[k]=v});
+      save(data,'local');
+    });
   };
   
   var impBtn=document.createElement('button');
@@ -451,10 +467,15 @@ function initTransfer(){
       reader.onload=function(ev){
         try{
           var data=JSON.parse(ev.target.result);
-          var count=0;
-          KEYS.forEach(function(k){if(data[k]!==undefined){localStorage.setItem(k,JSON.stringify(data[k]));count++}});
-          alert('Импортировано '+count+' разделов данных. Страница будет перезагружена.');
-          location.reload();
+          var payload={},count=0;
+          KEYS.forEach(function(k){if(data[k]!==undefined&&data[k]!==null){payload[k]=data[k];count++}});
+          if(!count){alert('В файле нет данных ЖК.');return}
+          if(!confirm('Загрузить '+count+' разделов из файла? Текущие данные этих разделов на сервере будут заменены.'))return;
+          Object.keys(payload).forEach(function(k){writeLocal(k,payload[k])});
+          // Save to the server before reloading, otherwise the reload would load the old data back
+          fetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:payload})})
+            .then(function(r){if(!r.ok)throw new Error('сервер ответил '+r.status);alert('Импортировано '+count+' разделов. Страница будет перезагружена.');location.reload()})
+            .catch(function(err){alert('Не удалось сохранить на сервер: '+err.message+'. Попробуйте ещё раз.')});
         }catch(err){alert('Ошибка чтения файла: '+err.message)}
       };
       reader.readAsText(file);
